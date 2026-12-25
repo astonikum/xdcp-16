@@ -1,0 +1,8 @@
+import xdstd
+int main() {
+    if (core_id() != 0) { return 0 }
+    xdstd.begin()
+    xdstd.rect(238, 239, 5, 6, 0xf81f)
+    xdstd.pixel(0, 0, 0x07e0)
+    return 0
+}

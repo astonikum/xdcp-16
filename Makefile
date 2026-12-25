@@ -1,5 +1,5 @@
 ION ?= $(if $(wildcard build/ion-sdk/ion),build/ion-sdk/ion,ion)
-ION_REV := 22b86ab71642055909c1bc7bb366f55cc73e7658
+ION_REV := 73b9b7aa31961caf1dddf7fbd333742ff4a2af8e
 RTL := $(wildcard rtl/*.v)
 
 .PHONY: sdk firmware test timing
@@ -19,9 +19,16 @@ build/ion-sdk/ion:
 bootstrap-ion:
 	bash bootstrap/build.sh ../ion-sdk
 
-test: firmware
+test:
+	$(ION) build --source firmware/main.ion
 	iverilog -g2012 -Wall -s tb -o build/tb $(RTL) sim/tb.sv
 	vvp build/tb
+	$(ION) build --source sim/edge.ion
+	iverilog -g2012 -Wall -s display_tb -o build/display_tb $(RTL) peripherals/xd_display.v sim/display_tb.sv
+	vvp build/display_tb
+	$(ION) build --source firmware/display.ion
+	python3 sim/check_debug.py
+	$(ION) build
 
 timing: build/xdcp16.json
 	nextpnr-ice40 --hx8k --package ct256 --json $< --freq 25 --seed 1 --pcf-allow-unconstrained --report build/timing.json -l build/pnr.log

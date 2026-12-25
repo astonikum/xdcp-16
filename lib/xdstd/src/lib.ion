@@ -1,0 +1,61 @@
+public void timer(ushort period) {
+    write(65282, period)
+}
+public void sleep_tick() {
+    wait_tick()
+    write(65283, 1)
+}
+public void lock() {
+    while (read(65284) != 0) { }
+}
+public void unlock() {
+    write(65284, 0)
+}
+public void select(ushort pin) {
+    write(65300, pin)
+}
+public void address(ushort value) {
+    write(65310, value)
+    while (read(65310) != 0) { }
+}
+public void control(ushort level) {
+    write(65311, level)
+}
+public void begin() {
+    xdstd.select(14)
+    if (read(65300) != 209) { return 0 }
+    xdstd.address(53249)
+    write(65307, 65535)
+    write(65308, 1)
+}
+public void send(ushort data) {
+    write(65305, data)
+    xdstd.pulse()
+}
+public void pulse() {
+    write(65308, 1)
+    xdstd.control(1)
+    write(65309, 1)
+    while (read(65302) < 32768) { write(65309, 1) }
+    xdstd.control(0)
+    write(65309, 1)
+    while ((read(65302) < 32768) == 0) { write(65309, 1) }
+}
+public void clear(ushort color) {
+    xdstd.send(1)
+    xdstd.send(color)
+}
+public void pixel(ushort x, ushort y, ushort color) {
+    xdstd.send(2)
+    xdstd.send(x)
+    xdstd.send(y)
+    xdstd.send(color)
+}
+public void rect(ushort x, ushort y, ushort width, ushort height, ushort color) {
+    xdstd.send(3)
+    xdstd.send(x)
+    xdstd.send(y)
+    xdstd.send(width)
+    xdstd.send(height)
+    xdstd.send(color)
+}

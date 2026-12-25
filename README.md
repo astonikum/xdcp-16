@@ -2,9 +2,23 @@
 
 Два 16-битных ядра на Verilog-2005, общая RAM, по кэшу команд на ядро, таймер, 32 линии для устройств и загрузка машинного кода через UART. Пример прошивки и её сборщик написаны на Ion.
 
-[Архитектура и система команд](docs/cpu.md) · [Распиновка, шина и сборка](docs/hardware.md) · [Пример](firmware/main.ion) · [RTL](rtl/xdcp16.v)
+[Руководство по программированию и xdstd](docs/programming.md) · [Архитектура и система команд](docs/cpu.md) · [Распиновка и шина](docs/hardware.md) · [RTL](rtl/xdcp16.v)
 
-## Запуск с нуля
+## Проект с дисплеем
+
+С установленным Ion из main (от 73b9b7a), Python 3.9+ и Icarus Verilog:
+
+```sh
+ion init astonikum/xdcp-16 my-board -- --with-std
+cd my-board
+ion build --sim
+```
+
+Нажмите «Старт». Программа из `src/main.ion` нарисует лицо на экране 240×240. Без аргументов шаблона мастер предложит выбрать скорость и подключение библиотеки. Для физического ST7789 нужен [внешний контроллер](peripherals/xd_display.v).
+
+В проекте приложения только `ion.json` и `src/main.ion`. Ion получает билдер и его ресурсы из Git по `builder.rev` в общий кэш `~/.cache/ion/git`. Сборка создаёт `build/firmware.bin`.
+
+## Запуск из клона процессора
 
 Нужны Git, Make, Bash, Clang и Icarus Verilog. На macOS с установленными Command Line Tools: `brew install icarus-verilog`. Из корня проекта:
 
@@ -15,9 +29,9 @@ ion build
 make test
 ```
 
-`make sdk` скачивает из GitHub [Ion 22b86ab](https://github.com/astonikum/ion/commit/22b86ab71642055909c1bc7bb366f55cc73e7658) и собирает его в `build/ion-sdk`. Эта версия поддерживает поле `"builder": "tools/build.ion"` в [ion.json](ion.json). Для обновления ревизии измените `ION_REV` в Makefile и переместите старый каталог SDK перед `make sdk`.
+`make sdk` скачивает из GitHub [Ion 73b9b7a](https://github.com/astonikum/ion/commit/73b9b7aa31961caf1dddf7fbd333742ff4a2af8e) и собирает его в `build/ion-sdk`. Для обновления ревизии измените `ION_REV` в Makefile и переместите старый каталог SDK перед `make sdk`.
 
-`ion build` запускает на компьютере [билдер](tools/build.ion). Он читает `firmware/main.ion`, получает токены через `std.compiler.tokens` и выдаёт `build/firmware.bin`. В симуляции этот файл идёт непосредственно на вход UART. Процессор не исполняет текст или LLVM IR.
+`ion build` запускает на компьютере [билдер](tools/build.ion). В клоне он читает `firmware/main.ion`, в сгенерированном проекте берёт `entry` из `ion.json`, получает токены через `std.compiler.tokens` и выдаёт `build/firmware.bin`. Интерактивный отладчик загружает образ прямо в память команд, а тест UART передаёт его побитно.
 
 ```sh
 ion build --source firmware/main.ion

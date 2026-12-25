@@ -1,4 +1,6 @@
 {
   "name": "xdcp16",
+  "generator": true,
+  "init": "tools/init.ion",
   "builder": "tools/build.ion"
 }

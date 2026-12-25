@@ -1,0 +1,57 @@
+import std.fs
+import std.io
+import std.process
+import std.env
+import std.path
+
+result<int> setup() {
+    strings args = process.args()
+    mut string mode = ""
+    mut bool library = false
+    mut ulong i = 1
+    while (i < args.len()) {
+        string option = try args.get(i)
+        if (option == "--with-std") { library = true }
+        else { mode = option }
+        i++
+    }
+    if (args.len() == 1) {
+        io.println("╭─ XDCP-16 · Настройка симулятора")
+        io.println("│  1   Детальный разбор     10 тактов/с")
+        io.println("│  2   Обычный режим    10 000 тактов/с")
+        io.println("│  3   Быстрый режим    50 000 тактов/с")
+        try io.write_error("╰─ Выбор [2]: ")
+        mode = try io.read_line()
+        try io.write_error("Подключить xdstd и пример экрана? [y/N]: ")
+        string answer = try io.read_line()
+        library = answer == "y" || answer == "Y" || answer == "да"
+    }
+    mut string speed = "10000"
+    if (mode == "1") { speed = "10" }
+    else if (mode == "3") { speed = "50000" }
+    else if (mode != "" && mode != "2") { return error("expected 1, 2 or 3") }
+    string root = try env.get("ION_PACKAGE_ROOT")
+    string rev = try env.get("ION_PACKAGE_REV")
+    string name = try env.get("ION_PROJECT_NAME")
+    mut string demo = "firmware/main.ion"
+    mut string extra = ""
+    if (library) {
+        demo = "firmware/display.ion"
+        extra = ",\n  \"dependencies\": {\"xdstd\": {\"builder\": \"lib/xdstd\"}}"
+    }
+    try fs.mkdir_new("src")
+    try fs.write_text("src/main.ion", try fs.read_text(path.join(root, demo)))
+    try fs.write_text("ion.json", "{\n  \"name\": \"" + name + "\",\n  \"entry\": \"src/main.ion\",\n" +
+        "  \"builder\": {\"git\": \"astonikum/xdcp-16\", \"rev\": \"" + rev + "\"},\n" +
+        "  \"options\": {\"speed\": " + speed + "}" + extra + "\n}\n")
+    io.println("XDCP-16 · " + speed + " тактов/с · ion build --sim")
+    return ok(0)
+}
+
+int main() {
+    switch (setup()) {
+        case ok(code): return code
+        case error(err): io.println(err.message)
+                         return 1
+    }
+}

@@ -2,6 +2,8 @@ import std.compiler
 import std.fs
 import std.io
 import std.process
+import std.env
+import std.path as paths
 
 // Use Ion's lexer. Keep the token line number for diagnostics.
 result<strings> lex(string path) {
@@ -102,12 +104,14 @@ result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth
             try expr(t, vars, code, 5, 0)
             try take(t, ")")
             ulong branch = code.len()
+            code.push(35329)
             code.push(0)
             try block(t, vars, code, depth+1)
             if (op == "while") { code.push(36864 + start) }
-            int skip = int(code.len() - branch - 1)
-            if (skip > 255) { return error("branch out of range") }
-            try code.set(branch, 31232 + skip)
+            try code.set(branch+1, 36864 + int(code.len()))
+        } else if (op == "@pulse") {
+            code.push(7681)  // LI R7,1
+            code.push(44992) // JALR R7,R7
         } else if (op == "write") {
             try take(t, "(")
             try expr(t, vars, code, 5, 0)
@@ -146,6 +150,55 @@ result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth
     return ok()
 }
 
+// Templates are void functions with single-token ushort arguments. Inline only called bodies.
+result<void> expand(strings t, strings out, strings lib, int depth) {
+    if (depth > 12) { return error("recursive xdstd call") }
+    while (t.len() > 0) {
+        if (try peek(t) != "xdstd") { out.push(try t.remove(0)); continue }
+        try take(t, "xdstd"); try take(t, ".")
+        string name = try peek(t)
+        try take(t, name); try take(t, "(")
+        if (name == "pulse" && depth >= 0) {
+            try take(t, ")")
+            out.push("0 @pulse")
+            continue
+        }
+        strings body = strings()
+        mut ulong i = 0
+        while (i < lib.len()) { body.push(try lib.get(i)); i++ }
+        while (try peek(body) != "<end>") {
+            try take(body, "public"); try take(body, "void")
+            if (try peek(body) == name) { break }
+            while (try peek(body) != "public" && try peek(body) != "<end>") {
+                string skip = try body.remove(0)
+            }
+        }
+        if (try peek(body) != name) { return error("unknown xdstd function: " + name) }
+        try take(body, name); try take(body, "(")
+        maps<string,string> values = maps<string,string>()
+        while (try peek(body) != ")") {
+            try take(body, "ushort")
+            string key = try peek(body)
+            try take(body, key)
+            values.set(key, try t.remove(0))
+            if (try peek(body) != ")") { try take(body, ","); try take(t, ",") }
+        }
+        try take(t, ")"); try take(body, ")"); try take(body, "{")
+        strings inner = strings()
+        mut int braces = 1
+        while (braces > 0) {
+            string token = try peek(body)
+            string line = try body.remove(0)
+            if (token == "{") { braces++ }
+            if (token == "}") { braces-- }
+            if (values.has(token)) { inner.push(try values.get(token)) }
+            else if (braces > 0) { inner.push(line) }
+        }
+        try expand(inner, out, lib, depth+1)
+    }
+    return ok()
+}
+
 result<void> compile_image(strings t, arrays<int> code) {
     try take(t, "int"); try take(t, "main"); try take(t, "("); try take(t, ")")
     try block(t, maps<string,int>(), code, 0)
@@ -158,20 +211,61 @@ result<void> compile_image(strings t, arrays<int> code) {
 result<int> build() {
     strings args = process.args()
     mut string port = ""
+    mut bool sim = false
+    mut string root = "."
     mut string path = "firmware/main.ion"
+    mut string library = "lib/xdstd"
+    switch (env.get("ION_PACKAGE_ROOT")) {
+        case ok(dir): root = dir
+                      path = try env.get("ION_PROJECT_ENTRY")
+                      library = ""
+                      switch (env.get("ION_DEP_xdstd")) {
+                          case ok(dep): library = dep
+                          case error(err): {}
+                      }
+        case error(err): {}
+    }
+    strings simulator = strings()
+    simulator.push("python3"); simulator.push(paths.join(root,"sim/debug.py"))
     mut ulong i = 1
     while (i < args.len()) {
         string arg = try args.get(i)
         i++
         if (arg == "--port") { port = try args.get(i); i++ }
+        else if (arg == "--sim" || arg == "--rtc" || arg == "--no-browser") {
+            sim = true
+            if (arg != "--sim") { simulator.push(arg) }
+        }
         else if (arg == "--source") { path = try args.get(i); i++ }
         else if (arg == "--help") {
-            io.println("ion build [--source firmware/main.ion] [--port /dev/cu.usbserial]")
+            io.println("ion build [--source firmware/main.ion] [--port DEVICE | --sim [--rtc] [--no-browser]]")
             return ok(0)
         } else { return error("unknown argument: " + arg) }
     }
-    strings tokens = try lex(path)
+    if (sim && port != "") { return error("choose simulation or --port") }
+    strings source = try lex(path)
+    mut strings tokens = source
+    if (try peek(source) == "import") {
+        try take(source, "import"); try take(source, "xdstd")
+        if (try peek(source) == ";") { try take(source, ";") }
+        tokens = strings()
+        if (library == "") { return error("missing xdstd dependency; use --with-std") }
+        strings lib = try lex(paths.join(library,"src/lib.ion"))
+        try expand(source, tokens, lib, 0)
+    }
     arrays<int> code = arrays<int>()
+    if (tokens.join(" ").contains("@pulse")) {
+        strings call = strings()
+        call.push("0 xdstd"); call.push("0 ."); call.push("0 pulse"); call.push("0 ("); call.push("0 )")
+        strings routine = strings()
+        routine.push("0 {")
+        try expand(call, routine, try lex(paths.join(library,"src/lib.ion")), -1)
+        routine.push("0 }")
+        code.push(0)
+        try block(routine, maps<string,int>(), code, 0)
+        code.push(41408) // JALR R0,R7
+        try code.set(0, 36864 + int(code.len()))
+    }
     switch (compile_image(tokens, code)) {
         case ok(): {}
         case error(err):
@@ -189,9 +283,10 @@ result<int> build() {
     try fs.mkdir_all("build")
     try fs.write_bytes("build/firmware.bin", image)
     io.println("build/firmware.bin: " + string.from_int(int(code.len())) + " words")
+    if (sim) { return ok(try process.run(simulator)) }
     if (port != "") {
         strings cmd = strings()
-        cmd.push("python3"); cmd.push("tools/uart.py"); cmd.push(port)
+        cmd.push("python3"); cmd.push(paths.join(root,"tools/uart.py")); cmd.push(port)
         return ok(try process.run(cmd))
     }
     return ok(0)

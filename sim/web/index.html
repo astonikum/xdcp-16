@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XDCP-16 · Отладчик</title><link rel="stylesheet" href="style.css"><link rel="icon" href="data:,"></head>
+<body><header><b><i data-icon="cpu"></i> XDCP-16</b><span>Отладчик</span><code>firmware.bin</code><span id="status">Подключение</span></header>
+<nav>
+<button id="play" class="primary" title="Запуск или пауза"></button>
+<button id="cycle" title="Один такт схемы"><i data-icon="activity"></i>Такт</button>
+<button id="step" title="Команда выбранного ядра"><i data-icon="step-forward"></i>Команда</button>
+<button id="reset" title="Сброс и перезагрузка образа" aria-label="Сброс"><i data-icon="rotate-ccw"></i></button>
+<select id="speed" aria-label="Скорость симуляции"></select>
+<div class="metrics"><span>Такты <strong id="cycles"></strong></span><span>Время CPU <strong id="time"></strong></span></div>
+</nav>
+<main><aside>
+<h2><i data-icon="braces"></i>Дизассемблер <small id="size"></small><button id="follow" title="К текущей команде" aria-label="К текущей команде"><i data-icon="locate-fixed"></i></button></h2>
+<div class="line labels"><span></span><span>Адрес</span><span>Код</span><span>Команда</span></div>
+<div id="code"></div><div id="breakpoint"></div></aside>
+<article><div id="cores"></div><div class="middle">
+<section class="screen"><h2>Дисплей <small>240 × 240</small></h2>
+<canvas id="screen" width="240" height="240"></canvas></section>
+<section><h2><i data-icon="memory-stick"></i>RAM <small>4 КиБ</small><span class="grow"></span>
+<button id="prev" title="Предыдущие 32 слова" aria-label="Назад"><i data-icon="chevron-left"></i></button><input id="base" aria-label="Адрес RAM в hex" maxlength="4"><button id="next" title="Следующие 32 слова" aria-label="Вперёд"><i data-icon="chevron-right"></i></button></h2>
+<div id="ram"></div></section></div>
+<section><h2><i data-icon="circuit-board"></i>PinBus-32 <small id="serial"></small></h2><div id="pins"></div>
+<div id="bus"></div></section>
+<section><h2><i data-icon="clock-3"></i>Таймер <small>25 МГц</small></h2><div id="timer"></div></section>
+<footer id="led"></footer></article></main><script src="app.js"></script></body></html>
