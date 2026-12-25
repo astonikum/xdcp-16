@@ -1,0 +1,13 @@
+name: XDCP-16
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update
+      - run: sudo apt-get install -y iverilog clang
+      - run: make sdk
+      - run: make test

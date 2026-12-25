@@ -1,0 +1,26 @@
+int main() {
+    mut ushort id = core_id()
+    mut ushort count = 0
+    while (count < 10) {
+        count += 1
+    }
+    write(id, count)
+    if (id == 0) {
+        write(0xff02, 25000)
+        write(0xff14, 5)
+        if (read(0xff14) == 0x42) {
+            write(0xff1e, 0x1234)
+            while (read(0xff1e) != 0) { }
+            write(0xff1f, 1)
+            write(0xff18, 0x0140)
+            write(0xff1a, 0x01c0)
+            write(0xff1c, 1)
+        }
+    }
+    wait_tick()
+    write(0xff03, 1)
+    while (read(0xff04) != 0) { }
+    write(2, read(0) + read(1))
+    write(0xff04, 0)
+    return 0
+}

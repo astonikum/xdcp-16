@@ -1,0 +1,206 @@
+import std.compiler
+import std.fs
+import std.io
+import std.process
+
+// Use Ion's lexer. Keep the token line number for diagnostics.
+result<strings> lex(string path) {
+    string lines = try compiler.tokens(try fs.read_text(path))
+    strings tokens = strings()
+    mut ulong start = 0
+    mut ulong i = 0
+    while (i < lines.byte_len()) {
+        if (lines.byte_at(i) == 10) {
+            tokens.push(try lines.slice(start, i))
+            start = i + 1
+        }
+        i++
+    }
+    return ok(tokens)
+}
+
+result<string> peek(strings t) {
+    string line = try t.get(0)
+    mut ulong i = 0
+    while (i < line.byte_len() && line.byte_at(i) != 32) { i++ }
+    return ok(try line.slice(i+1, line.byte_len()))
+}
+
+result<void> take(strings t, string expected) {
+    if (try peek(t) != expected) { return error("expected " + expected) }
+    string consumed = try t.remove(0)
+    return ok()
+}
+
+result<int> literal(string s) {
+    mut int base = 10
+    mut ulong i = 0
+    if (s.starts_with("0x")) { base = 16; i = 2 }
+    if (i == s.byte_len()) { return error("missing digits") }
+    mut int n = 0
+    while (i < s.byte_len()) {
+        int c = s.byte_at(i)
+        mut int digit = -1
+        if (c >= 48 && c <= 57) { digit = c - 48 }
+        if (c >= 65 && c <= 70) { digit = c - 55 }
+        if (c >= 97 && c <= 102) { digit = c - 87 }
+        if (digit < 0 || digit >= base) { return error("bad number: " + s) }
+        n = n * base + digit
+        if (n > 65535) { return error("literal exceeds 16 bits") }
+        i++
+    }
+    return ok(n)
+}
+
+// R1..R4 hold variables; R5..R7 hold live expression values.
+result<void> expr(strings t, maps<string,int> vars, arrays<int> code, int r, int min_prec) {
+    if (r > 7) { return error("expression needs more registers; use a variable") }
+    string name = try peek(t)
+    try take(t, name)
+    int d = r * 512
+    if (name == "core_id") {
+        try take(t, "("); try take(t, ")")
+        code.push(45056 + d)
+    } else if (name == "read" || name == "(") {
+        if (name == "read") { try take(t, "(") }
+        try expr(t, vars, code, r, 0)
+        try take(t, ")")
+        if (name == "read") { code.push(20480 + d + r * 64) }
+    } else if (vars.has(name)) {
+        code.push(16384 + d + 64 * try vars.get(name))
+    } else {
+        int n = try literal(name)
+        code.push(4096 + d + n % 256)
+        if (n >= 256) { code.push(8192 + d + n / 256) }
+    }
+    while (true) {
+        string op = try peek(t)
+        mut int prec = 1
+        mut int fn_code = 11
+        if (op == "+" || op == "-") {
+            prec = 3; fn_code = 1
+            if (op == "-") { fn_code = 2 }
+        } else if (op == "<") { prec = 2; fn_code = 9 }
+        else if (op != "==" && op != "!=") { break }
+        if (prec < min_prec) { break }
+        try take(t, op)
+        try expr(t, vars, code, r+1, prec+1)
+        code.push(16384 + d + (r+1)*64 + fn_code)
+        if (op == "!=") { code.push(16384 + d + 11) }
+    }
+    return ok()
+}
+
+result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth) {
+    try take(t, "{")
+    while (try peek(t) != "}") {
+        string op = try peek(t)
+        try take(t, op)
+        if (op == "if" || op == "while") {
+            int start = int(code.len())
+            try take(t, "(")
+            try expr(t, vars, code, 5, 0)
+            try take(t, ")")
+            ulong branch = code.len()
+            code.push(0)
+            try block(t, vars, code, depth+1)
+            if (op == "while") { code.push(36864 + start) }
+            int skip = int(code.len() - branch - 1)
+            if (skip > 255) { return error("branch out of range") }
+            try code.set(branch, 31232 + skip)
+        } else if (op == "write") {
+            try take(t, "(")
+            try expr(t, vars, code, 5, 0)
+            try take(t, ",")
+            try expr(t, vars, code, 6, 0)
+            try take(t, ")")
+            code.push(27968)
+        } else if (op == "wait_tick") {
+            try take(t, "("); try take(t, ")")
+            code.push(2)
+        } else if (op == "return") {
+            try take(t, "0")
+            code.push(1)
+        } else if (op == "mut") {
+            try take(t, "ushort")
+            string name = try peek(t)
+            if (depth != 0 || vars.len() >= 4 || vars.has(name)) { return error("invalid variable declaration") }
+            try take(t, name); try take(t, "=")
+            try expr(t, vars, code, 5, 0)
+            int reg = int(vars.len())+1
+            vars.set(name, reg)
+            code.push(16704 + reg*512)
+        } else if (vars.has(op)) {
+            string action = try peek(t)
+            if (action != "=" && action != "+=" && action != "-=") { return error("expected assignment") }
+            try take(t, action)
+            try expr(t, vars, code, 5, 0)
+            mut int word = 16704 + 512 * try vars.get(op)
+            if (action == "+=") { word += 1 }
+            if (action == "-=") { word += 2 }
+            code.push(word)
+        } else { return error("unsupported statement: " + op) }
+        if (try peek(t) == ";") { try take(t, ";") }
+    }
+    try take(t, "}")
+    return ok()
+}
+
+result<void> compile_image(strings t, arrays<int> code) {
+    try take(t, "int"); try take(t, "main"); try take(t, "("); try take(t, ")")
+    try block(t, maps<string,int>(), code, 0)
+    try take(t, "<end>")
+    code.push(1)
+    if (code.len() > 2048) { return error("program exceeds 2048 words") }
+    return ok()
+}
+
+result<int> build() {
+    strings args = process.args()
+    mut string port = ""
+    mut string path = "firmware/main.ion"
+    mut ulong i = 1
+    while (i < args.len()) {
+        string arg = try args.get(i)
+        i++
+        if (arg == "--port") { port = try args.get(i); i++ }
+        else if (arg == "--source") { path = try args.get(i); i++ }
+        else if (arg == "--help") {
+            io.println("ion build [--source firmware/main.ion] [--port /dev/cu.usbserial]")
+            return ok(0)
+        } else { return error("unknown argument: " + arg) }
+    }
+    strings tokens = try lex(path)
+    arrays<int> code = arrays<int>()
+    switch (compile_image(tokens, code)) {
+        case ok(): {}
+        case error(err):
+            if (tokens.len() > 0) { io.println(path + ": near " + try tokens.get(0)) }
+            return error(err.message)
+    }
+    arrays<ubyte> image = arrays<ubyte>()
+    i = 0
+    while (i < code.len()) {
+        int word = try code.get(i)
+        image.push(ubyte(word))
+        image.push(ubyte(word / 256))
+        i++
+    }
+    try fs.mkdir_all("build")
+    try fs.write_bytes("build/firmware.bin", image)
+    io.println("build/firmware.bin: " + string.from_int(int(code.len())) + " words")
+    if (port != "") {
+        strings cmd = strings()
+        cmd.push("python3"); cmd.push("tools/uart.py"); cmd.push(port)
+        return ok(try process.run(cmd))
+    }
+    return ok(0)
+}
+
+int main() {
+    switch (build()) {
+        case ok(code): return code
+        case error(err): io.println(err.message)
+                         return 1
+    }
+}
