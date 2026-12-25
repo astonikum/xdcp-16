@@ -54,8 +54,44 @@ result<int> literal(string s) {
     return ok(n)
 }
 
+result<string> identifier(strings t) {
+    string name = try peek(t)
+    mut ulong i = 0
+    while (i < name.byte_len()) {
+        int c = name.byte_at(i)
+        if (!(c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (i > 0 && c >= 48 && c <= 57))) {
+            return error("expected identifier: " + name)
+        }
+        i++
+    }
+    try take(t, name)
+    return ok(name)
+}
+
+result<int> constant(string token, maps<string,int> constants) {
+    if (constants.has(token)) { return ok(try constants.get(token)) }
+    return ok(try literal(token))
+}
+
+result<int> byte_value(strings t, maps<string,int> constants) {
+    mut int value = 0
+    mut bool subtract = false
+    while (true) {
+        string token = try peek(t)
+        try take(t, token)
+        int n = try constant(token, constants)
+        if (subtract) { value -= n } else { value += n }
+        string op = try peek(t)
+        if (op != "+" && op != "-") { break }
+        subtract = op == "-"
+        try take(t, op)
+    }
+    if (value < 0 || value > 255) { return error("byte constant outside 0..255") }
+    return ok(value)
+}
+
 // R1..R4 hold variables; R5..R7 hold live expression values.
-result<void> expr(strings t, maps<string,int> vars, arrays<int> code, int r, int min_prec) {
+result<void> expr(strings t, maps<string,int> vars, maps<string,int> constants, arrays<int> code, int r, int min_prec) {
     if (r > 7) { return error("expression needs more registers; use a variable") }
     string name = try peek(t)
     try take(t, name)
@@ -65,13 +101,13 @@ result<void> expr(strings t, maps<string,int> vars, arrays<int> code, int r, int
         code.push(45056 + d)
     } else if (name == "read" || name == "(") {
         if (name == "read") { try take(t, "(") }
-        try expr(t, vars, code, r, 0)
+        try expr(t, vars, constants, code, r, 0)
         try take(t, ")")
         if (name == "read") { code.push(20480 + d + r * 64) }
     } else if (vars.has(name)) {
         code.push(16384 + d + 64 * try vars.get(name))
     } else {
-        int n = try literal(name)
+        int n = try constant(name, constants)
         code.push(4096 + d + n % 256)
         if (n >= 256) { code.push(8192 + d + n / 256) }
     }
@@ -86,14 +122,14 @@ result<void> expr(strings t, maps<string,int> vars, arrays<int> code, int r, int
         else if (op != "==" && op != "!=") { break }
         if (prec < min_prec) { break }
         try take(t, op)
-        try expr(t, vars, code, r+1, prec+1)
+        try expr(t, vars, constants, code, r+1, prec+1)
         code.push(16384 + d + (r+1)*64 + fn_code)
         if (op == "!=") { code.push(16384 + d + 11) }
     }
     return ok()
 }
 
-result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth) {
+result<void> block(strings t, maps<string,int> vars, maps<string,int> constants, arrays<int> code, int depth) {
     try take(t, "{")
     while (try peek(t) != "}") {
         string op = try peek(t)
@@ -101,12 +137,12 @@ result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth
         if (op == "if" || op == "while") {
             int start = int(code.len())
             try take(t, "(")
-            try expr(t, vars, code, 5, 0)
+            try expr(t, vars, constants, code, 5, 0)
             try take(t, ")")
             ulong branch = code.len()
             code.push(35329)
             code.push(0)
-            try block(t, vars, code, depth+1)
+            try block(t, vars, constants, code, depth+1)
             if (op == "while") { code.push(36864 + start) }
             try code.set(branch+1, 36864 + int(code.len()))
         } else if (op == "@pulse") {
@@ -114,9 +150,9 @@ result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth
             code.push(44992) // JALR R7,R7
         } else if (op == "write") {
             try take(t, "(")
-            try expr(t, vars, code, 5, 0)
+            try expr(t, vars, constants, code, 5, 0)
             try take(t, ",")
-            try expr(t, vars, code, 6, 0)
+            try expr(t, vars, constants, code, 6, 0)
             try take(t, ")")
             code.push(27968)
         } else if (op == "wait_tick") {
@@ -125,12 +161,17 @@ result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth
         } else if (op == "return") {
             try take(t, "0")
             code.push(1)
+        } else if (op == "byte" || op == "ubyte") {
+            string name = try identifier(t)
+            if (depth != 0 || vars.has(name) || constants.has(name)) { return error("invalid constant declaration: " + name) }
+            try take(t, "=")
+            constants.set(name, try byte_value(t, constants))
         } else if (op == "mut") {
             try take(t, "ushort")
             string name = try peek(t)
-            if (depth != 0 || vars.len() >= 4 || vars.has(name)) { return error("invalid variable declaration") }
+            if (depth != 0 || vars.len() >= 4 || vars.has(name) || constants.has(name)) { return error("invalid variable declaration") }
             try take(t, name); try take(t, "=")
-            try expr(t, vars, code, 5, 0)
+            try expr(t, vars, constants, code, 5, 0)
             int reg = int(vars.len())+1
             vars.set(name, reg)
             code.push(16704 + reg*512)
@@ -138,7 +179,7 @@ result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth
             string action = try peek(t)
             if (action != "=" && action != "+=" && action != "-=") { return error("expected assignment") }
             try take(t, action)
-            try expr(t, vars, code, 5, 0)
+            try expr(t, vars, constants, code, 5, 0)
             mut int word = 16704 + 512 * try vars.get(op)
             if (action == "+=") { word += 1 }
             if (action == "-=") { word += 2 }
@@ -151,11 +192,11 @@ result<void> block(strings t, maps<string,int> vars, arrays<int> code, int depth
 }
 
 // Templates are void functions with single-token ushort arguments. Inline only called bodies.
-result<void> expand(strings t, strings out, strings lib, int depth) {
+result<void> expand(strings t, strings out, strings lib, string prefix, int depth) {
     if (depth > 12) { return error("recursive xdstd call") }
     while (t.len() > 0) {
-        if (try peek(t) != "xdstd") { out.push(try t.remove(0)); continue }
-        try take(t, "xdstd"); try take(t, ".")
+        if (try peek(t) != prefix) { out.push(try t.remove(0)); continue }
+        try take(t, prefix); try take(t, ".")
         string name = try peek(t)
         try take(t, name); try take(t, "(")
         if (name == "pulse" && depth >= 0) {
@@ -194,14 +235,14 @@ result<void> expand(strings t, strings out, strings lib, int depth) {
             if (values.has(token)) { inner.push(try values.get(token)) }
             else if (braces > 0) { inner.push(line) }
         }
-        try expand(inner, out, lib, depth+1)
+        try expand(inner, out, lib, "xdstd", depth+1)
     }
     return ok()
 }
 
 result<void> compile_image(strings t, arrays<int> code) {
     try take(t, "int"); try take(t, "main"); try take(t, "("); try take(t, ")")
-    try block(t, maps<string,int>(), code, 0)
+    try block(t, maps<string,int>(), maps<string,int>(), code, 0)
     try take(t, "<end>")
     code.push(1)
     if (code.len() > 2048) { return error("program exceeds 2048 words") }
@@ -247,11 +288,16 @@ result<int> build() {
     mut strings tokens = source
     if (try peek(source) == "import") {
         try take(source, "import"); try take(source, "xdstd")
+        mut string prefix = "xdstd"
+        if (try peek(source) == "as") {
+            try take(source, "as")
+            prefix = try identifier(source)
+        }
         if (try peek(source) == ";") { try take(source, ";") }
         tokens = strings()
         if (library == "") { return error("missing xdstd dependency; use --with-std") }
         strings lib = try lex(paths.join(library,"src/lib.ion"))
-        try expand(source, tokens, lib, 0)
+        try expand(source, tokens, lib, prefix, 0)
     }
     arrays<int> code = arrays<int>()
     if (tokens.join(" ").contains("@pulse")) {
@@ -259,10 +305,10 @@ result<int> build() {
         call.push("0 xdstd"); call.push("0 ."); call.push("0 pulse"); call.push("0 ("); call.push("0 )")
         strings routine = strings()
         routine.push("0 {")
-        try expand(call, routine, try lex(paths.join(library,"src/lib.ion")), -1)
+        try expand(call, routine, try lex(paths.join(library,"src/lib.ion")), "xdstd", -1)
         routine.push("0 }")
         code.push(0)
-        try block(routine, maps<string,int>(), code, 0)
+        try block(routine, maps<string,int>(), maps<string,int>(), code, 0)
         code.push(41408) // JALR R0,R7
         try code.set(0, 36864 + int(code.len()))
     }

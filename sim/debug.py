@@ -59,26 +59,50 @@ class Screen:
     def receive(self, word):
         self.packet.append(word)
         opcode = self.packet[0]
-        if opcode not in (1, 2, 3):
+        if opcode not in (1, 2, 3, 4):
             self.packet.clear()
             return
-        if len(self.packet) < 2 * opcode:
+        if len(self.packet) < (2, 4, 6, 6)[opcode-1]:
             return
         x, y, w, h = 0, 0, 240, 240
         if opcode == 2:
             x, y = self.packet[1:3]
             w = h = 1
-        elif opcode == 3:
+        elif opcode in (3, 4):
             x, y, w, h = self.packet[1:5]
         self.packet.clear()
-        if x >= 240 or y >= 240 or not w or not h:
+        if x >= 240 or y >= 240:
             return
         pixel = bytes([(word >> 11)*255//31, ((word >> 5) & 63)*255//63, (word & 31)*255//31])
+        if opcode == 4:
+            if w < 240 and h < 240:
+                self.line(x, y, w, h, pixel)
+                self.frames += 1
+            return
+        if not w or not h:
+            return
         row = pixel * min(w, 240-x)
         for line in range(y, min(y+h, 240)):
             start = 3 * (line * 240 + x)
             self.rgb[start:start+len(row)] = row
         self.frames += 1
+
+    def line(self, x, y, end_x, end_y, pixel):
+        dx, dy = abs(end_x-x), abs(end_y-y)
+        sx, sy = (1 if x < end_x else -1), (1 if y < end_y else -1)
+        error = dx - dy
+        while True:
+            offset = 3 * (240*y + x)
+            self.rgb[offset:offset+3] = pixel
+            if x == end_x and y == end_y:
+                return
+            twice = 2 * error
+            if twice >= -dy:
+                x += sx
+                error -= dy
+            if twice <= dx:
+                y += sy
+                error += dx
 
 
 class Simulator:

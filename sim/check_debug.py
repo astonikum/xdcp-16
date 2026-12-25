@@ -1,5 +1,22 @@
 """Exercise the debugger against the display firmware, without an HTTP client."""
-from debug import Simulator
+from debug import Screen, Simulator
+
+
+for endpoints, points in [
+    ((4, 1, 1, 3), [(4, 1), (3, 2), (2, 2), (1, 3)]),
+    ((0, 4, 2, 0), [(0, 4), (1, 3), (1, 2), (2, 1), (2, 0)]),
+    ((239, 239, 0, 0), [(n, n) for n in range(240)]),
+    ((9, 3, 9, 0), [(9, n) for n in range(4)]),
+    ((239, 239, 239, 239), [(239, 239)]),
+    ((0, 0, 240, 2), []),
+]:
+    screen = Screen()
+    for word in (4, *endpoints, 0xf800):
+        screen.receive(word)
+    expected = bytearray(240 * 240 * 3)
+    for x, y in points:
+        expected[3 * (240*y+x)] = 255
+    assert screen.rgb == expected and screen.frames == bool(points), endpoints
 
 
 sim = Simulator()

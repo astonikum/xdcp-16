@@ -59,3 +59,11 @@ public void rect(ushort x, ushort y, ushort width, ushort height, ushort color) 
     xdstd.send(height)
     xdstd.send(color)
 }
+public void line(ushort x1, ushort y1, ushort x2, ushort y2, ushort color) {
+    xdstd.send(4)
+    xdstd.send(x1)
+    xdstd.send(y1)
+    xdstd.send(x2)
+    xdstd.send(y2)
+    xdstd.send(color)
+}

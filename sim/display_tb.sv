@@ -9,19 +9,32 @@ module display_tb;
     xdcp16 #(.BUS_HALF(8)) cpu(clk,reset_n,1'b0,1'b1,pins,init,bus_clk,led,halted,running);
     xd_display #(.MS(4)) bridge(clk,reset_n,init,bus_clk,pins[31:14],lcd_reset_n,sck,dc,mosi,cs_n);
     reg [7:0] image [0:4095];
-    reg [7:0] bytes [0:34];
+    reg [8:0] expected [0:255]; // DC and SPI byte
     reg [7:0] shift;
-    integer fd, size, i, count=0, bits=0;
+    integer fd, size, i, count=0, bits=0, total=0;
+    task emit(input flag, input [7:0] value);
+        begin
+            expected[total]={flag,value};
+            total=total+1;
+        end
+    endtask
+    task window(input integer x0,y0,x1,y1, input [15:0] color);
+        begin
+            emit(0,'h2a); emit(1,0); emit(1,x0); emit(1,0); emit(1,x1);
+            emit(0,'h2b); emit(1,0); emit(1,y0); emit(1,0); emit(1,y1);
+            emit(0,'h2c);
+            repeat ((x1-x0+1)*(y1-y0+1)) begin
+                emit(1,color[15:8]); emit(1,color[7:0]);
+            end
+        end
+    endtask
     always @(posedge sck) begin
         if (cs_n || !lcd_reset_n) $fatal(1,"SPI outside frame");
         shift={shift[6:0],mosi};
         bits=bits+1;
         if (bits==8) begin
-            if (count>=35 || bytes[count]!==shift) $fatal(1,"byte %0d: got %h expected %h",count,shift,bytes[count]);
-            case (count)
-                0,1,3,5,6,7,12,17,22,27,32: if (dc!==0) $fatal(1,"command flagged data");
-                default: if (dc!==1) $fatal(1,"data flagged command");
-            endcase
+            if (count>=total || expected[count]!=={dc,shift})
+                $fatal(1,"byte %0d: got %h expected %h",count,{dc,shift},expected[count]);
             count=count+1;
             bits=0;
         end
@@ -31,13 +44,23 @@ module display_tb;
         $fatal(1,"timeout PC=%h LED=%b bytes=%0d",cpu.pc[0],led,count);
     end
     initial begin
-        {bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6]}=56'h113a5536002129;
-        {bytes[7],bytes[8],bytes[9],bytes[10],bytes[11]}=40'h2a00ee00ef;
-        {bytes[12],bytes[13],bytes[14],bytes[15],bytes[16]}=40'h2b00ef00ef;
-        {bytes[17],bytes[18],bytes[19],bytes[20],bytes[21]}=40'h2cf81ff81f;
-        {bytes[22],bytes[23],bytes[24],bytes[25],bytes[26]}=40'h2a00000000;
-        {bytes[27],bytes[28],bytes[29],bytes[30],bytes[31]}=40'h2b00000000;
-        {bytes[32],bytes[33],bytes[34]}=24'h2c07e0;
+        emit(0,'h11); emit(0,'h3a); emit(1,'h55); emit(0,'h36);
+        emit(1,0); emit(0,'h21); emit(0,'h29);
+        window(238,239,239,239,'hf81f);
+        window(0,0,0,0,'h07e0);
+        window(128,7,132,7,'hffff);
+        window(9,0,9,3,'h001f);
+        window(4,1,4,1,'hf800);
+        window(3,2,3,2,'hf800);
+        window(2,2,2,2,'hf800);
+        window(1,3,1,3,'hf800);
+        window(0,4,0,4,'hffe0);
+        window(1,3,1,3,'hffe0);
+        window(1,2,1,2,'hffe0);
+        window(2,1,2,1,'hffe0);
+        window(2,0,2,0,'hffe0);
+        // The rejected line must not write SPI bytes or consume the next command.
+        window(239,239,239,239,'h1234);
         fd=$fopen("build/firmware.bin","rb");
         size=$fread(image,fd);
         $fclose(fd);
@@ -48,8 +71,8 @@ module display_tb;
         cpu.boot.words=size/2;
         cpu.boot.started=1;
         wait(running && halted==3);
-        if (count!=35 || led!==0 || !cs_n || pins[15]!==0) $fatal(1,"transfer incomplete %0d",count);
-        $display("PASS xdstd -> PinBus -> ST7789: init, clipping, RGB565, ACK");
+        if (count!=total || bits!=0 || led!==0 || !cs_n || pins[15]!==0) $fatal(1,"transfer incomplete %0d",count);
+        $display("PASS xdstd -> PinBus -> ST7789: init, clipping, lines, RGB565, ACK");
         $finish;
     end
 endmodule

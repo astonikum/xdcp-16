@@ -39,8 +39,16 @@ module xd_display #(parameter MS=25000, X_OFFSET=0, Y_OFFSET=0)(
     reg [3:0] index, bits;
     reg [23:0] delay_count;
     reg [7:0] shift;
+    // Arguments 3 and 4 are dimensions for rectangles, endpoints for lines.
     reg [15:0] x,y,width,height,color;
     reg [7:0] last_x,last_y,col,row;
+    reg line_cmd, diagonal, single_pixel;
+    reg signed [10:0] dx, dy, err;
+    wire [7:0] span_x = x < width ? width-x : x-width;
+    wire [7:0] span_y = y < height ? height-y : y-height;
+    wire signed [10:0] twice = err <<< 1;
+    wire step_x = twice >= -dy;
+    wire step_y = twice <= dx;
     assign mosi = shift[7];
     assign cs_n = bits==0;
 
@@ -57,8 +65,8 @@ module xd_display #(parameter MS=25000, X_OFFSET=0, Y_OFFSET=0)(
         endcase
     endfunction
 
-    wire [15:0] x0=x+X_OFFSET, y0=y+Y_OFFSET;
-    wire [15:0] x1=last_x+X_OFFSET, y1=last_y+Y_OFFSET;
+    wire [15:0] x0=(diagonal ? col : x)+X_OFFSET, y0=(diagonal ? row : y)+Y_OFFSET;
+    wire [15:0] x1=(diagonal ? col : last_x)+X_OFFSET, y1=(diagonal ? row : last_y)+Y_OFFSET;
     function [7:0] window_byte;
         input [3:0] n;
         case(n)
@@ -76,7 +84,7 @@ module xd_display #(parameter MS=25000, X_OFFSET=0, Y_OFFSET=0)(
         endcase
     endfunction
 
-    reg rect, finishing;
+    reg finishing;
     always @(posedge clk) begin
         if (!reset_n) begin
             lcd_reset_n<=0;
@@ -120,19 +128,38 @@ module xd_display #(parameter MS=25000, X_OFFSET=0, Y_OFFSET=0)(
                     field<=field+1'b1;
                     case (field)
                         0: begin
-                            rect<=data==3;
+                            line_cmd<=data==4;
+                            diagonal<=0; single_pixel<=data==2;
                             width<=1; height<=1;
                             if (data==1) begin
                                 x<=0; y<=0; width<=240; height<=240; field<=5;
-                            end else if (data!=2 && data!=3) field<=0;
+                            end else if (data!=2 && data!=3 && data!=4) field<=0;
                         end
                         1: x<=data;
-                        2: begin y<=data; if (!rect) field<=5; end
+                        2: begin y<=data; if (single_pixel) field<=5; end
                         3: width<=data;
                         4: height<=data;
                         5: begin
                             field<=0;
-                            if (x<240 && y<240 && width!=0 && height!=0) begin
+                            if (line_cmd && x<240 && y<240 && width<240 && height<240) begin
+                                color<=data;
+                                ack<=0; index<=0; state<=WINDOW;
+                                if (x==width || y==height) begin
+                                    // One contiguous window, even for reversed endpoints.
+                                    x<=x<width ? x : width;
+                                    y<=y<height ? y : height;
+                                    col<=x<width ? x : width;
+                                    row<=y<height ? y : height;
+                                    last_x<=x<width ? width : x;
+                                    last_y<=y<height ? height : y;
+                                end else begin
+                                    diagonal<=1;
+                                    col<=x; row<=y;
+                                    last_x<=width; last_y<=height;
+                                    dx<={3'b0,span_x}; dy<={3'b0,span_y};
+                                    err<={3'b0,span_x}-{3'b0,span_y};
+                                end
+                            end else if (!line_cmd && x<240 && y<240 && width!=0 && height!=0) begin
                                 color<=data;
                                 last_x<=width>=240-x ? 239 : x+width-1;
                                 last_y<=height>=240-y ? 239 : y+height-1;
@@ -155,7 +182,16 @@ module xd_display #(parameter MS=25000, X_OFFSET=0, Y_OFFSET=0)(
                 shift<=index==0 ? color[15:8] : color[7:0];
                 index<=index^1;
                 if (index==1) begin
-                    if (col==last_x) begin
+                    if (diagonal) begin
+                        if (col==last_x && row==last_y) begin
+                            state<=RECEIVE; finishing<=1;
+                        end else begin
+                            if (step_x) col<=col<last_x ? col+1'b1 : col-1'b1;
+                            if (step_y) row<=row<last_y ? row+1'b1 : row-1'b1;
+                            err<=err - (step_x ? dy : 11'sd0) + (step_y ? dx : 11'sd0);
+                            state<=WINDOW;
+                        end
+                    end else if (col==last_x) begin
                         col<=x; row<=row+1'b1;
                         if (row==last_y) begin state<=RECEIVE; finishing<=1; end
                     end else col<=col+1'b1;
